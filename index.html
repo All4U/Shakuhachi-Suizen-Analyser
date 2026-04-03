@@ -44,7 +44,8 @@ canvas {
 
 <canvas id="tuner" width="500" height="150"></canvas>
 <canvas id="spectrum" width="500" height="150"></canvas>
-<canvas id="spectrogram" width="1000" height="150"></canvas>
+<canvas id="spectrogram" width="500" height="150"></canvas>
+<canvas id="waveform" width="500" height="150"></canvas>
 
 
 <br><br>
@@ -54,12 +55,18 @@ canvas {
 let audioContext, analyser, microphone;
 let timeData, freqData;
 
+let tunerX = 200;     // vị trí hiện tại
+let targetX = 200;    // vị trí mục tiêu
+let velocity = 0;
+
 let smoothFreq = 0;
 let pitchHistory = [];
 
 let centroidHistory = [];
 let spreadHistory = [];
 let flatnessHistory = [];
+
+let zoomX = 10; //zoomX của dạng sóng
 
 const MAX_POINTS = 120;
 
@@ -72,7 +79,7 @@ function start() {
         microphone = audioContext.createMediaStreamSource(stream);
 
         analyser = audioContext.createAnalyser();
-        analyser.fftSize = 4096;
+        analyser.fftSize = 8192;
         analyser.smoothingTimeConstant = 0.85;
 
         microphone.connect(analyser);
@@ -95,7 +102,7 @@ function loop() {
         let freq = medianFilter(resultYin.freq);
         freq = smooth(freq);
 
-        if (freq > 50 && freq < 1000) {
+        if (freq > 40 && freq < 2000) {
             let result = getNote(freq);
 
             document.getElementById("note").innerText = result.note;
@@ -111,8 +118,8 @@ function loop() {
 
     // ===== Purity =====
     let peaks = analyzePurity(freqData);
-    let purityText = peaks > 10 ? "複音 (Muraiki)" :
-                     peaks > 7 ? "Hài hòa" : "単音 (Tinh khiết)";
+    let purityText = peaks > 10 ? "雑音 (Muraiki)" :
+                     peaks > 7 ? "楽音 Hài hòa" : "複音 (Tinh khiết)";
 
     document.getElementById("purity").innerText =
         "Purity: " + purityText + " | Peaks: " + peaks;
@@ -164,6 +171,7 @@ document.getElementById("timbre").innerText =
 
     drawSpectrumLog();
     drawSpectrogram();
+	drawWaveform();
 //    drawTimbreChart();
 
     requestAnimationFrame(loop);
@@ -250,16 +258,46 @@ function drawTuner(cents){
     let ctx = document.getElementById("tuner").getContext("2d");
     ctx.clearRect(0,0,400,140);
 
-    ctx.strokeStyle="#aaa";
-    ctx.beginPath(); ctx.moveTo(50,90); ctx.lineTo(350,90); ctx.stroke();
+    // baseline
+    ctx.strokeStyle="#446";
+    ctx.beginPath();
+    ctx.moveTo(50,90);
+    ctx.lineTo(350,90);
+    ctx.stroke();
 
-    ctx.beginPath(); ctx.moveTo(200,70); ctx.lineTo(200,110); ctx.stroke();
+    // center line
+    ctx.strokeStyle="#8fd3ff";
+    ctx.beginPath();
+    ctx.moveTo(200,60);
+    ctx.lineTo(200,110);
+    ctx.stroke();
 
-    let x = 200 + cents*2;
-    x = Math.max(50,Math.min(350,x));
+    // ===== TARGET =====
+    targetX = 200 + cents * 2;
+    targetX = Math.max(50, Math.min(350, targetX));
 
-    ctx.strokeStyle="#ff4d4d";
-    ctx.beginPath(); ctx.moveTo(x,40); ctx.lineTo(x,90); ctx.stroke();
+    // ===== QUÁN TÍNH (INERTIA) =====
+    velocity += (targetX - tunerX) * 0.05; // lực kéo về target
+    velocity *= 0.4;                       // ma sát
+    tunerX += velocity;                    // cập nhật vị trí
+
+    // ===== HIỆU ỨNG "THỞ" =====
+    let glow = Math.min(20, Math.abs(velocity) * 50);
+
+    ctx.shadowColor = "#f7c183";
+    ctx.shadowBlur = glow;
+
+    // ===== DRAW =====
+    ctx.strokeStyle="#ffffff";
+    ctx.lineWidth = 2;
+
+    ctx.beginPath();
+    ctx.moveTo(tunerX, 40);
+    ctx.lineTo(tunerX, 90);
+    ctx.stroke();
+
+    ctx.lineWidth = 1;
+    ctx.shadowBlur = 0; // reset
 }
 
 // ===== PURITY =====
@@ -311,6 +349,7 @@ function drawSpectrumLog(){
 
     for(let x=0;x<w;x++){
         let idx=Math.pow(x/w,2.5)*freqData.length;
+		//let idx = Math.pow(y/h,2.5) * (maxFreq / (sampleRate/2)) * freqData.length;
         let db=freqData[Math.floor(idx)];
         let norm=(db+100)/100;
         norm=Math.max(0,Math.min(1,norm));
@@ -374,6 +413,51 @@ function drawTimbreChart(){
         ctx.stroke();
     }
 }
+
+function drawWaveform(){
+    let canvas = document.getElementById("waveform");
+    let ctx = canvas.getContext("2d");
+
+    let w = canvas.width;
+    let h = canvas.height;
+
+    ctx.clearRect(0,0,w,h);
+
+    // nền
+    ctx.fillStyle = "rgba(0,0,0,0.4)";
+    ctx.fillRect(0,0,w,h);
+
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#8fd3ff";
+
+    ctx.beginPath();
+
+    // ===== ZOOM LOGIC =====
+    let visibleLength = Math.floor(timeData.length / zoomX);
+
+    // lấy đoạn giữa buffer (ổn định hơn)
+    let start = Math.floor((timeData.length - visibleLength) / 2);
+
+    let slice = w / visibleLength;
+
+    for(let i=0;i<visibleLength;i++){
+        let x = i * slice;
+        let y = (0.5 + timeData[start + i] / 2) * h;
+
+        if(i===0) ctx.moveTo(x,y);
+        else ctx.lineTo(x,y);
+    }
+
+    ctx.stroke();
+
+    // trục giữa
+    ctx.strokeStyle = "rgba(200,200,255,0.2)";
+    ctx.beginPath();
+    ctx.moveTo(0,h/2);
+    ctx.lineTo(w,h/2);
+    ctx.stroke();
+}
+
 </script>
 
 </body>
