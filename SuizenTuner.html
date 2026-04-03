@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>尺八 Suizen Analyser by Mai An</title>
+
+<style>
+body {
+    font-family: Arial;
+    text-align: center;
+    background: #02572f;
+    color: #e0e6ed;
+}
+
+h1 {
+    color: #7fd1ff;
+}
+
+#note {
+    font-size: 64px;
+    font-weight: bold;
+}
+
+#freq, #purity, #timbre {
+    font-size: 18px;
+}
+
+canvas {
+    margin-top: 15px;
+    background: #000;
+    border-radius: 6px;
+}
+</style>
+</head>
+
+<body>
+
+<h1>尺八 Suizen Analyser by Mai An</h1>
+
+<div id="note">--</div>
+<div id="freq">-- Hz</div>
+<div id="purity">Purity: --</div>
+<div id="timbre">Timbre: --</div>
+
+<canvas id="tuner" width="500" height="150"></canvas>
+<canvas id="spectrum" width="500" height="150"></canvas>
+<canvas id="spectrogram" width="1000" height="150"></canvas>
+
+
+<br><br>
+<button onclick="start()">START / BẮT ĐẦU</button>
+
+<script>
+let audioContext, analyser, microphone;
+let timeData, freqData;
+
+let smoothFreq = 0;
+let pitchHistory = [];
+
+let centroidHistory = [];
+let spreadHistory = [];
+let flatnessHistory = [];
+
+const MAX_POINTS = 120;
+
+// ===== START =====
+function start() {
+    navigator.mediaDevices.getUserMedia({ audio: true })
+    .then(stream => {
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+
+        microphone = audioContext.createMediaStreamSource(stream);
+
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = 4096;
+        analyser.smoothingTimeConstant = 0.85;
+
+        microphone.connect(analyser);
+
+        timeData = new Float32Array(analyser.fftSize);
+        freqData = new Float32Array(analyser.frequencyBinCount);
+
+        loop();
+    });
+}
+
+// ===== MAIN LOOP =====
+function loop() {
+    analyser.getFloatTimeDomainData(timeData);
+    analyser.getFloatFrequencyData(freqData);
+
+    let resultYin = yinPro(timeData, audioContext.sampleRate);
+
+    if (resultYin.confidence > 0.8) {
+        let freq = medianFilter(resultYin.freq);
+        freq = smooth(freq);
+
+        if (freq > 50 && freq < 1000) {
+            let result = getNote(freq);
+
+            document.getElementById("note").innerText = result.note;
+
+            document.getElementById("freq").innerText =
+                freq.toFixed(2) + " Hz | " +
+                result.cents.toFixed(2) + " cents | conf: " +
+                resultYin.confidence.toFixed(2);
+
+            drawTuner(result.cents);
+        }
+    }
+
+    // ===== Purity =====
+    let peaks = analyzePurity(freqData);
+    let purityText = peaks > 10 ? "複音 (Muraiki)" :
+                     peaks > 7 ? "Hài hòa" : "単音 (Tinh khiết)";
+
+    document.getElementById("purity").innerText =
+        "Purity: " + purityText + " | Peaks: " + peaks;
+
+// ===== Timbre (NEW - theo bảng) =====
+let t = analyzeTimbre(freqData, audioContext.sampleRate);
+
+// ===== NGƯỠNG (tinh chỉnh cho shakuhachi) =====
+const CENTROID_THRESHOLD = 1500;   // Hz (sáo thường thấp hơn vocal)
+const FLATNESS_THRESHOLD = 0.4;
+
+// phân loại mức
+let centroidLevel = (t.centroid >= CENTROID_THRESHOLD) ? "Cao" : "Thấp";
+let flatnessLevel = (t.flatness >= FLATNESS_THRESHOLD) ? "Cao" : "Thấp";
+
+// ===== logic 2x2 =====
+let timbreText = "";
+
+if (centroidLevel === "Cao" && flatnessLevel === "Thấp") {
+    timbreText = "Sáng, trong";
+}
+else if (centroidLevel === "Cao" && flatnessLevel === "Cao") {
+    timbreText = "Chói, thô";
+}
+else if (centroidLevel === "Thấp" && flatnessLevel === "Thấp") {
+    timbreText = "Ấm, tròn";
+}
+else if (centroidLevel === "Thấp" && flatnessLevel === "Cao") {
+    timbreText = "Tối, xốp";
+}
+
+// ===== hiển thị =====
+document.getElementById("timbre").innerText =
+    "Timbre: " + timbreText +
+    " | C:" + t.centroid.toFixed(0) +
+    " (" + centroidLevel + ")" +
+    " | N:" + t.flatness.toFixed(2) +
+    " (" + flatnessLevel + ")";
+
+    centroidHistory.push(t.centroid / 4000);
+    spreadHistory.push(t.spread / 4000);
+    flatnessHistory.push(t.flatness);
+
+    if (centroidHistory.length > MAX_POINTS) {
+        centroidHistory.shift();
+        spreadHistory.shift();
+        flatnessHistory.shift();
+    }
+
+    drawSpectrumLog();
+    drawSpectrogram();
+//    drawTimbreChart();
+
+    requestAnimationFrame(loop);
+}
+
+// ===== YIN PRO =====
+function yinPro(buffer, sampleRate) {
+    let threshold = 0.15;
+    let yinBuffer = new Float32Array(buffer.length / 2);
+
+    let rms = Math.sqrt(buffer.reduce((a,b)=>a+b*b,0)/buffer.length);
+    if (rms < 0.01) return { freq: 0, confidence: 0 };
+
+    for (let tau = 0; tau < yinBuffer.length; tau++) {
+        let sum = 0;
+        for (let i = 0; i < yinBuffer.length; i++) {
+            let d = buffer[i] - buffer[i + tau];
+            sum += d*d;
+        }
+        yinBuffer[tau] = sum;
+    }
+
+    yinBuffer[0] = 1;
+    let run = 0;
+
+    for (let tau = 1; tau < yinBuffer.length; tau++) {
+        run += yinBuffer[tau];
+        yinBuffer[tau] *= tau / run;
+    }
+
+    let tauEstimate = -1;
+
+    for (let tau = 2; tau < yinBuffer.length; tau++) {
+        if (yinBuffer[tau] < threshold) {
+            while (tau+1<yinBuffer.length && yinBuffer[tau+1]<yinBuffer[tau]) tau++;
+            tauEstimate = tau;
+            break;
+        }
+    }
+
+    if (tauEstimate === -1) return { freq: 0, confidence: 0 };
+
+    let betterTau = tauEstimate;
+    let s0 = yinBuffer[tauEstimate-1];
+    let s1 = yinBuffer[tauEstimate];
+    let s2 = yinBuffer[tauEstimate+1];
+
+    let shift = (s2 - s0) / (2 * (2*s1 - s2 - s0));
+    betterTau += shift;
+
+    let freq = sampleRate / betterTau;
+    let confidence = 1 - yinBuffer[tauEstimate];
+
+    return { freq, confidence };
+}
+
+// ===== FILTER =====
+function medianFilter(v){
+    pitchHistory.push(v);
+    if(pitchHistory.length>5) pitchHistory.shift();
+    let s=[...pitchHistory].sort((a,b)=>a-b);
+    return s[Math.floor(s.length/2)];
+}
+
+function smooth(f){
+    smoothFreq = smoothFreq*0.8 + f*0.2;
+    return smoothFreq;
+}
+
+// ===== NOTE =====
+function getNote(freq){
+    let n = 12*Math.log2(freq/440)+69;
+    let midi = Math.round(n);
+    let notes=["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"];
+    let note = notes[midi%12];
+    let octave = Math.floor(midi/12)-1;
+    let exact = 440*Math.pow(2,(midi-69)/12);
+    let cents = 1200*Math.log2(freq/exact);
+    return {note:note+octave,cents};
+}
+
+// ===== TUNER =====
+function drawTuner(cents){
+    let ctx = document.getElementById("tuner").getContext("2d");
+    ctx.clearRect(0,0,400,140);
+
+    ctx.strokeStyle="#aaa";
+    ctx.beginPath(); ctx.moveTo(50,90); ctx.lineTo(350,90); ctx.stroke();
+
+    ctx.beginPath(); ctx.moveTo(200,70); ctx.lineTo(200,110); ctx.stroke();
+
+    let x = 200 + cents*2;
+    x = Math.max(50,Math.min(350,x));
+
+    ctx.strokeStyle="#ff4d4d";
+    ctx.beginPath(); ctx.moveTo(x,40); ctx.lineTo(x,90); ctx.stroke();
+}
+
+// ===== PURITY =====
+function analyzePurity(data){
+    let peaks=0;
+    for(let i=2;i<data.length-2;i++){
+        if(data[i]>data[i-1] && data[i]>data[i+1] && data[i]>-60){
+            peaks++;
+        }
+    }
+    return peaks;
+}
+
+// ===== TIMBRE =====
+function analyzeTimbre(data,sr){
+    let ny=sr/2,sum=0,w=0,logSum=0;
+
+    for(let i=1;i<data.length;i++){
+        let f=i*ny/data.length;
+        let mag=Math.pow(10,data[i]/20)+1e-6;
+        sum+=mag;
+        w+=f*mag;
+        logSum+=Math.log(mag);
+    }
+
+    let centroid=w/sum;
+
+    let spreadSum=0;
+    for(let i=1;i<data.length;i++){
+        let f=i*ny/data.length;
+        let mag=Math.pow(10,data[i]/20);
+        spreadSum+=Math.pow(f-centroid,2)*mag;
+    }
+
+    let spread=Math.sqrt(spreadSum/sum);
+
+    let geo=Math.exp(logSum/data.length);
+    let arith=sum/data.length;
+    let flatness=geo/arith;
+
+    return {centroid,spread,flatness};
+}
+
+// ===== SPECTRUM =====
+function drawSpectrumLog(){
+    let ctx=document.getElementById("spectrum").getContext("2d");
+    let w=700,h=200;
+    ctx.clearRect(0,0,w,h);
+
+    for(let x=0;x<w;x++){
+        let idx=Math.pow(x/w,2.5)*freqData.length;
+        let db=freqData[Math.floor(idx)];
+        let norm=(db+100)/100;
+        norm=Math.max(0,Math.min(1,norm));
+
+        ctx.fillStyle=`rgb(${norm*255},${norm*150},${norm*50})`;
+        ctx.fillRect(x,h-norm*h,1,norm*h);
+    }
+}
+
+// ===== COLOR =====
+function getColor(v){
+    let r = Math.min(255,255*(v*3));
+    let g = Math.min(255,255*(v*2-0.5));
+    let b = Math.min(255,255*(1-v*2));
+    return `rgb(${r|0},${g|0},${b|0})`;
+}
+
+// ===== SPECTROGRAM =====
+function drawSpectrogram(){
+    let canvas=document.getElementById("spectrogram");
+    let ctx=canvas.getContext("2d");
+
+    let w=canvas.width,h=canvas.height;
+
+    let img=ctx.getImageData(1,0,w-1,h);
+    ctx.putImageData(img,0,0);
+
+    for(let y=0;y<h;y++){
+        let log=Math.pow(y/h,2.5);
+        let idx=Math.floor(log*freqData.length);
+
+        let db=freqData[idx];
+        let norm=(db+100)/100;
+        norm=Math.max(0,Math.min(1,norm));
+        norm=Math.pow(norm,1.5);
+
+        ctx.fillStyle=getColor(norm);
+        ctx.fillRect(w-1,h-y,1,1);
+    }
+}
+
+// ===== TIMBRE CHART =====
+function drawTimbreChart(){
+    let ctx=document.getElementById("timbreChart").getContext("2d");
+    let w=700,h=200;
+    ctx.clearRect(0,0,w,h);
+
+    drawLine(centroidHistory,"cyan");
+    drawLine(spreadHistory,"yellow");
+    drawLine(flatnessHistory,"red");
+
+    function drawLine(data,color){
+        ctx.strokeStyle=color;
+        ctx.beginPath();
+        for(let i=0;i<data.length;i++){
+            let x=(i/MAX_POINTS)*w;
+            let y=h-(data[i]*h);
+            if(i===0) ctx.moveTo(x,y);
+            else ctx.lineTo(x,y);
+        }
+        ctx.stroke();
+    }
+}
+</script>
+
+</body>
+</html>
