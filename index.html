@@ -44,7 +44,27 @@ canvas {
 
 <canvas id="tuner" width="500" height="150"></canvas>
 <canvas id="spectrum" width="500" height="150"></canvas>
-<canvas id="spectrogram" width="500" height="150"></canvas>
+
+<div style="
+    position:relative;
+    width:500px;
+    height:150px;
+    margin:auto;
+">
+    <canvas id="spectrogram"
+        width="500"
+        height="150"
+        style="position:absolute; left:0; top:0; z-index:1;">
+    </canvas>
+
+    <canvas id="spectrogramOverlay"
+        width="500"
+        height="150"
+        style="position:absolute; left:0; top:0; z-index:2; pointer-events:none; background:transparent !important;">
+	</canvas>
+	
+</div>
+
 <canvas id="waveform" width="500" height="150"></canvas>
 
 
@@ -69,6 +89,8 @@ let flatnessHistory = [];
 let zoomX = 10; //zoomX của dạng sóng
 
 const MAX_POINTS = 120;
+const fMin = 50;
+const fMax = 8000;
 
 // ===== START =====
 function start() {
@@ -170,7 +192,8 @@ document.getElementById("timbre").innerText =
     }
 
     drawSpectrumLog();
-    drawSpectrogram();
+    drawSpectrogramOverlay();
+	drawSpectrogram();
 	drawWaveform();
 //    drawTimbreChart();
 
@@ -277,8 +300,8 @@ function drawTuner(cents){
     targetX = Math.max(50, Math.min(350, targetX));
 
     // ===== QUÁN TÍNH (INERTIA) =====
-    velocity += (targetX - tunerX) * 0.05; // lực kéo về target
-    velocity *= 0.4;                       // ma sát
+    velocity += (targetX - tunerX) * 0.15; // lực kéo về target
+    velocity *= 0.3;                       // ma sát
     tunerX += velocity;                    // cập nhật vị trí
 
     // ===== HIỆU ỨNG "THỞ" =====
@@ -298,6 +321,8 @@ function drawTuner(cents){
 
     ctx.lineWidth = 1;
     ctx.shadowBlur = 0; // reset
+	
+	drawTitle(ctx, "TUNER"); //thêm tên biểu đồ
 }
 
 // ===== PURITY =====
@@ -357,6 +382,8 @@ function drawSpectrumLog(){
         ctx.fillStyle=`rgb(${norm*255},${norm*150},${norm*50})`;
         ctx.fillRect(x,h-norm*h,1,norm*h);
     }
+	
+	drawTitle(ctx, "PHỔ TẦN SỐ / SPECTRUM (Log Hz)");
 }
 
 // ===== COLOR =====
@@ -369,26 +396,45 @@ function getColor(v){
 
 // ===== SPECTROGRAM =====
 function drawSpectrogram(){
-    let canvas=document.getElementById("spectrogram");
-    let ctx=canvas.getContext("2d");
+    const canvas = document.getElementById("spectrogram");
+    const ctx = canvas.getContext("2d");
 
-    let w=canvas.width,h=canvas.height;
+    const w = canvas.width;
+    const h = canvas.height;
 
-    let img=ctx.getImageData(1,0,w-1,h);
-    ctx.putImageData(img,0,0);
+    if (!audioContext || !freqData) return;
 
-    for(let y=0;y<h;y++){
-        let log=Math.pow(y/h,2.5);
-        let idx=Math.floor(log*freqData.length);
+    const nyquist = audioContext.sampleRate / 2;
 
-        let db=freqData[idx];
-        let norm=(db+100)/100;
-        norm=Math.max(0,Math.min(1,norm));
-        norm=Math.pow(norm,1.5);
+    // ===== SCROLL (QUAN TRỌNG) =====
+    ctx.drawImage(canvas, 1, 0, w-1, h, 0, 0, w-1, h);
 
-        ctx.fillStyle=getColor(norm);
-        ctx.fillRect(w-1,h-y,1,1);
+    // ===== VẼ CỘT MỚI (BÊN PHẢI) =====
+    for (let y = 0; y < h; y++) {
+
+        let ratio = y / h;
+
+        // LOG SCALE
+        let freq = fMin * Math.pow(fMax / fMin, ratio);
+
+        let idx = Math.floor(freq / nyquist * freqData.length);
+
+        // clamp an toàn
+        idx = Math.max(0, Math.min(freqData.length - 1, idx));
+
+        let db = freqData[idx];
+
+        let norm = (db + 100) / 100;
+        norm = Math.max(0, Math.min(1, norm));
+        norm = Math.pow(norm, 1.5);
+
+        ctx.fillStyle = getColor(norm);
+
+        // vẽ pixel mới
+        ctx.fillRect(w - 1, h - y, 1, 1);		
     }
+	
+	//drawTitle(ctx, "SPECTROGRAM MÀU ÂM (LOG Hz)");
 }
 
 // ===== TIMBRE CHART =====
@@ -456,6 +502,50 @@ function drawWaveform(){
     ctx.moveTo(0,h/2);
     ctx.lineTo(w,h/2);
     ctx.stroke();
+	
+	drawTitle(ctx, "DẠNG SÓNG ÂM - waveform");
+}
+
+//Hàm vẽ tên đồ thị:
+function drawTitle(ctx, text){
+    ctx.fillStyle = "rgba(255,255,255,0.7)";
+    ctx.font = "12px Arial";
+    ctx.fillText(text, 10, 15);
+}
+//Vẽ tên riêng cho Spectrogram vì tính chất cuộn
+function drawSpectrogramOverlay(){
+    let canvas = document.getElementById("spectrogramOverlay");
+    let ctx = canvas.getContext("2d");
+
+    let w = canvas.width;
+    let h = canvas.height;
+
+    // clear sạch (trong suốt)
+    ctx.clearRect(0,0,w,h);
+
+    // ===== TITLE =====
+    ctx.fillStyle = "#8fd3ff";
+    ctx.font = "12px Arial";
+    ctx.fillText("SPECTROGRAM (LOG Hz)", 10, 15);
+
+    // ===== TRỤC =====
+    ctx.fillStyle = "#aaa";
+    ctx.font = "10px Arial";
+
+    [100, 200, 500, 1000, 2000, 4000].forEach(f=>{
+        let y = Math.log(f / fMin) / Math.log(fMax / fMin) * h;
+
+        ctx.fillText(f + "Hz", 2, h - y);
+
+        ctx.strokeStyle = "rgba(255,255,255,0.1)";
+        ctx.beginPath();
+        ctx.moveTo(0, h - y);
+        ctx.lineTo(w, h - y);
+        ctx.stroke();
+    });
+	
+	ctx.fillStyle = "rgba(255,0,0,0.2)";
+	ctx.fillRect(0,0,w,h);
 }
 
 </script>
