@@ -44,29 +44,94 @@ canvas {
 
 <canvas id="tuner" width="500" height="150"></canvas>
 <canvas id="spectrum" width="500" height="150"></canvas>
+<!-- <canvas id="waveform" width="500" height="150"></canvas> -->
 
 <div style="
-    position:relative;
-    width:500px;
-    height:150px;
-    margin:auto;
+    display:flex;
+    justify-content:center;
+    align-items:flex-start;
+    gap:20px;
+    flex-wrap:nowrap;
+    width:100%;
 ">
-    <canvas id="spectrogram"
+
+    <!-- SPECTROGRAM -->
+    <div style="
+        position:relative;
+        width:500px;
+        height:150px;
+        flex:0 0 auto;
+    ">
+        <canvas id="spectrogram"
+            width="500"
+            height="150"
+            style="
+                position:absolute;
+                left:0;
+                top:0;
+                width:500px !important;
+                height:150px !important;
+                display:block;
+                z-index:1;">
+        </canvas>
+
+        <canvas id="spectrogramOverlay"
+            width="500"
+            height="150"
+            style="
+                position:absolute;
+                left:0;
+                top:0;
+                width:500px !important;
+                height:150px !important;
+                display:block;
+                z-index:2;
+                pointer-events:none;background:transparent !important;">
+        </canvas>
+    </div>
+
+    <!-- WAVEFORM -->
+    <canvas id="waveform"
         width="500"
         height="150"
-        style="position:absolute; left:0; top:0; z-index:1;">
+        style="
+            width:500px !important;
+            height:150px !important;
+            display:block;
+            flex:0 0 auto;">
     </canvas>
 
-    <canvas id="spectrogramOverlay"
-        width="500"
-        height="150"
-        style="position:absolute; left:0; top:0; z-index:2; pointer-events:none; background:transparent !important;">
-	</canvas>
-	
 </div>
 
-<canvas id="waveform" width="500" height="150"></canvas>
 
+<!-- <div style=" -->
+    <!-- position:relative; -->
+    <!-- width:500px; -->
+    <!-- height:150px; -->
+    <!-- margin:auto; -->
+<!-- "> -->
+    <!-- <canvas id="spectrogram" -->
+        <!-- width="500" -->
+        <!-- height="150" -->
+        <!-- style="position:absolute; left:0; top:0; z-index:1;"> -->
+    <!-- </canvas> -->
+    <!-- <canvas id="spectrogramOverlay" -->
+        <!-- width="500" -->
+        <!-- height="150" -->
+        <!-- style="position:absolute; left:0; top:0; z-index:2; pointer-events:none; background:transparent !important;"> -->
+	<!-- </canvas> -->
+	
+<!-- </div> -->
+
+
+
+<br><br>
+
+<label>
+    A4 = 
+    <input type="number" id="customA" value="440" min="400" max="480" step="1.0" style="width:80px;">
+    Hz
+</label>
 
 <br><br>
 <button onclick="start()">START / BẮT ĐẦU</button>
@@ -74,6 +139,8 @@ canvas {
 <script>
 let audioContext, analyser, microphone;
 let timeData, freqData;
+
+let A4=440;
 
 let tunerX = 200;     // vị trí hiện tại
 let targetX = 200;    // vị trí mục tiêu
@@ -86,7 +153,7 @@ let centroidHistory = [];
 let spreadHistory = [];
 let flatnessHistory = [];
 
-let zoomX = 10; //zoomX của dạng sóng
+let zoomX = 10; //zoomX của đồ thị dạng sóng
 
 const MAX_POINTS = 120;
 const fMin = 50;
@@ -111,6 +178,15 @@ function start() {
 
         loop();
     });
+		let inputA = document.getElementById("customA");
+
+inputA.addEventListener("input", () => {
+    let val = parseFloat(inputA.value);
+
+    if (!isNaN(val) && val > 300 && val < 500) {
+        A4 = val;
+    }
+});
 }
 
 // ===== MAIN LOOP =====
@@ -176,9 +252,9 @@ else if (centroidLevel === "Thấp" && flatnessLevel === "Cao") {
 // ===== hiển thị =====
 document.getElementById("timbre").innerText =
     "Timbre: " + timbreText +
-    " | C:" + t.centroid.toFixed(0) +
+    " | Trung tâm:" + t.centroid.toFixed(0) +
     " (" + centroidLevel + ")" +
-    " | N:" + t.flatness.toFixed(2) +
+    " | Độ phẳng:" + t.flatness.toFixed(2) +
     " (" + flatnessLevel + ")";
 
     centroidHistory.push(t.centroid / 4000);
@@ -264,18 +340,30 @@ function smooth(f){
     return smoothFreq;
 }
 
-// ===== NOTE =====
+// ===== NOTE ===== Fix A4=440Hz
+<!-- function getNote(freq){ -->
+    <!-- let n = 12*Math.log2(freq/440)+69; -->
+    <!-- let midi = Math.round(n); -->
+    <!-- let notes=["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"]; -->
+    <!-- let note = notes[midi%12]; -->
+    <!-- let octave = Math.floor(midi/12)-1; -->
+    <!-- let exact = 440*Math.pow(2,(midi-69)/12); -->
+    <!-- let cents = 1200*Math.log2(freq/exact); -->
+    <!-- return {note:note+octave,cents}; -->
+<!-- } -->
 function getNote(freq){
-    let n = 12*Math.log2(freq/440)+69;
+    let n = 12 * Math.log2(freq / A4) + 69;
     let midi = Math.round(n);
-    let notes=["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"];
-    let note = notes[midi%12];
-    let octave = Math.floor(midi/12)-1;
-    let exact = 440*Math.pow(2,(midi-69)/12);
-    let cents = 1200*Math.log2(freq/exact);
-    return {note:note+octave,cents};
+    let notes = ["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"];
+    let note = notes[midi % 12];
+    let octave = Math.floor(midi / 12) - 1;
+    let exact = A4 * Math.pow(2, (midi - 69) / 12);
+    let cents = 1200 * Math.log2(freq / exact);
+    return {
+        note: note + octave,
+        cents: cents
+    };
 }
-
 // ===== TUNER =====
 function drawTuner(cents){
     let ctx = document.getElementById("tuner").getContext("2d");
@@ -512,6 +600,7 @@ function drawTitle(ctx, text){
     ctx.font = "12px Arial";
     ctx.fillText(text, 10, 15);
 }
+
 //Vẽ tên riêng cho Spectrogram vì tính chất cuộn
 function drawSpectrogramOverlay(){
     let canvas = document.getElementById("spectrogramOverlay");
@@ -526,7 +615,7 @@ function drawSpectrogramOverlay(){
     // ===== TITLE =====
     ctx.fillStyle = "#8fd3ff";
     ctx.font = "12px Arial";
-    ctx.fillText("SPECTROGRAM (LOG Hz)", 10, 15);
+    ctx.fillText("SPECTROGRAM (Log Hz)", 10, 15);
 
     // ===== TRỤC =====
     ctx.fillStyle = "#aaa";
